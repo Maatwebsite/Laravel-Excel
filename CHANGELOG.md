@@ -21,6 +21,10 @@ See [UPGRADE-4.x.md](UPGRADE-4.x.md) for the full upgrade guide.
 - Upgraded `phpoffice/phpspreadsheet` from `^1.30` to `^5.3` (#4302, #4333)
 - Native parameter and return types across the entire code base; static analysis at PHPStan level 6 (#4371 and others)
 
+### Security
+
+- `Image` column (attribute form) now only embeds files inside the disk root when exporting: values with parent-directory traversal, or that resolve (including through symlinks) outside the root, leave the cell empty instead of embedding the file. When a callback is used, the returned path is embedded as is and must never come from user input
+
 ### Removed
 
 - Support for PHP below 8.3 and Laravel below 12 (#4361)

@@ -132,6 +132,69 @@ final class WithColumnsExportTest extends TestCase
         ], $spreadsheet->getActiveSheet()->toArray());
     }
 
+    public function test_image_column_does_not_embed_files_outside_disk_root(): void
+    {
+        $root    = realpath(Storage::disk('local')->path(''));
+        $outside = [
+            dirname($root) . '/Local-evil',     // sibling sharing the root prefix
+            dirname($root) . '/outside-secret', // plain sibling
+        ];
+
+        foreach ($outside as $dir) {
+            @mkdir($dir);
+            copy(__DIR__ . '/../Data/Disks/Local/icon.jpg', $dir . '/secret.jpg');
+        }
+
+        Storage::disk('local')->delete('avatar-in.jpg');
+        Storage::disk('local')->copy('icon.jpg', 'avatar-in.jpg');
+
+        // A symlink inside the root pointing outside it passes Flysystem, only the realpath check catches it.
+        $link = $root . '/evil-link.jpg';
+        @unlink($link);
+        symlink($outside[0] . '/secret.jpg', $link);
+
+        try {
+            $export = new class implements FromArray, WithColumns
+            {
+                use Exportable;
+
+                public function array(): array
+                {
+                    return [
+                        ['avatar' => '../Local-evil/secret.jpg'],
+                        ['avatar' => '../outside-secret/secret.jpg'],
+                        ['avatar' => '/../outside-secret/secret.jpg'],
+                        ['avatar' => 'evil-link.jpg'],
+                        ['avatar' => 'avatar-in.jpg'],
+                    ];
+                }
+
+                /**
+                 * @return Column[]
+                 */
+                public function columns(): array
+                {
+                    return [Image::make('Avatar', 'avatar')->disk('local')];
+                }
+            };
+
+            $this->assertTrue($export->store('with-columns-export.xlsx'));
+
+            $drawings = $this->read(__DIR__ . '/../Data/Disks/Local/with-columns-export.xlsx', 'Xlsx')
+                ->getActiveSheet()->getDrawingCollection();
+
+            $this->assertCount(1, $drawings);
+            $this->assertSame('A6', $drawings[0]->getCoordinates());
+        } finally {
+            @unlink($link);
+
+            foreach ($outside as $dir) {
+                @unlink($dir . '/secret.jpg');
+                @rmdir($dir);
+            }
+        }
+    }
+
     public function test_can_export_excel_date_serials_with_columns(): void
     {
         $export = new class implements FromArray, WithColumns

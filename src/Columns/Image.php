@@ -5,12 +5,22 @@ declare(strict_types=1);
 namespace Maatwebsite\Excel\Columns;
 
 use Illuminate\Support\Facades\Storage;
+use League\Flysystem\FilesystemException;
 use Maatwebsite\Excel\ImageContent;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Exception;
 use PhpOffice\PhpSpreadsheet\Worksheet\Drawing;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
+/**
+ * Image column.
+ *
+ * With the attribute form (`Image::make('Avatar', 'avatar')->disk('local')`) the value is resolved against the
+ * disk and confined to the disk root; anything resolving outside of it is skipped.
+ *
+ * With a callback the returned path is embedded as is, without any confinement. It must never come
+ * from user input.
+ */
 class Image extends Column
 {
     protected ?float $height = null;
@@ -82,6 +92,25 @@ class Image extends Column
             return null;
         }
 
-        return Storage::disk($this->disk)->path($value);
+        $storage = Storage::disk($this->disk);
+
+        try {
+            $root = realpath($storage->path(''));
+            $path = realpath($storage->path($value));
+        } catch (FilesystemException) {
+            // Flysystem rejects parent-directory traversal and control characters.
+            return null;
+        }
+
+        // Only embed existing files that live inside the disk root.
+        if ($root === false || $path === false) {
+            return null;
+        }
+
+        if (!str_starts_with($path, rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+
+        return $path;
     }
 }

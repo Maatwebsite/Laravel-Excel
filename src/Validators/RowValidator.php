@@ -11,6 +11,26 @@ use Maatwebsite\Excel\Exceptions\RowSkippedException;
 
 class RowValidator
 {
+    /**
+     * Rules that have only column names as parameters.
+     */
+    private const array RULES_WITH_COLUMNS = [
+        'required_with',
+        'required_with_all',
+        'required_without',
+        'required_without_all',
+    ];
+
+    /**
+     * Rules that have a column name as the first parameter.
+     */
+    private const array RULES_WITH_COLUMN_FIRST = [
+        'required_if',
+        'required_if_accepted',
+        'required_if_declined',
+        'required_unless',
+    ];
+
     public function __construct(
         private readonly Factory $validator,
     ) {
@@ -112,7 +132,9 @@ class RowValidator
     {
         if (is_array($rules)) {
             foreach ($rules as $rule) {
-                $formatted[] = $this->formatRule($rule);
+                $formatted[] = is_string($rule) && !is_callable($rule)
+                    ? $this->prefixColumns($rule)
+                    : $this->formatRule($rule);
             }
 
             return $formatted ?? [];
@@ -122,18 +144,26 @@ class RowValidator
             return $rules;
         }
 
-        if (Str::contains($rules, 'required_without') && preg_match('/(.*?):(.*)/', $rules, $matches)) {
-            $column = array_map(fn ($match): string => Str::startsWith($match, '*.') ? $match : '*.' . $match, explode(',', $matches[2]));
+        return implode('|', array_map($this->prefixColumns(...), explode('|', $rules)));
+    }
 
-            return $matches[1] . ':' . implode(',', $column);
+    /**
+     * Point the column names of the `required_*` rules to the row that is being validated.
+     */
+    private function prefixColumns(string $rule): string
+    {
+        [$name, $parameters] = explode(':', $rule, 2) + [1 => ''];
+
+        $prefix = fn (string $column): string => Str::startsWith($column, '*.') ? $column : '*.' . $column;
+
+        if (in_array($name, self::RULES_WITH_COLUMNS, true)) {
+            return $name . ':' . implode(',', array_map($prefix, explode(',', $parameters)));
         }
 
-        if (Str::contains($rules, 'required_') && preg_match('/(.*?):(.*),(.*)/', $rules, $matches)) {
-            $column = Str::startsWith($matches[2], '*.') ? $matches[2] : '*.' . $matches[2];
-
-            return $matches[1] . ':' . $column . ',' . $matches[3];
+        if (in_array($name, self::RULES_WITH_COLUMN_FIRST, true)) {
+            return $name . ':' . $prefix($parameters);
         }
 
-        return $rules;
+        return $rule;
     }
 }

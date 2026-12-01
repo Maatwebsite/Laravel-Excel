@@ -7,6 +7,7 @@ namespace Maatwebsite\Excel\Tests\Validators;
 use Illuminate\Contracts\Validation\Factory;
 use Maatwebsite\Excel\Tests\TestCase;
 use Maatwebsite\Excel\Validators\RowValidator;
+use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionMethod;
 use stdClass;
 
@@ -76,6 +77,39 @@ final class RowValidatorTest extends TestCase
         $result = $this->callPrivateMethod('formatRule', [$rule]);
 
         $this->assertSame($rule, $result);
+    }
+
+    /**
+     * @param  string|array<int, string>  $rule
+     * @param  string|array<int, string>  $expected
+     */
+    #[DataProvider('columnRules')]
+    public function test_format_rule_prefixes_columns(string|array $rule, string|array $expected): void
+    {
+        $this->assertSame($expected, $this->callPrivateMethod('formatRule', [$rule]));
+    }
+
+    /**
+     * @return array<string, array{string|array<int, string>, string|array<int, string>}>
+     */
+    public static function columnRules(): array
+    {
+        return [
+            'required_with'                      => ['required_with:name', 'required_with:*.name'],
+            'required_with, multiple columns'    => ['required_with:name,email', 'required_with:*.name,*.email'],
+            'required_with_all'                  => ['required_with_all:name,email', 'required_with_all:*.name,*.email'],
+            'required_if'                        => ['required_if:type,a,b', 'required_if:*.type,a,b'],
+            'required_if_accepted'               => ['required_if_accepted:terms', 'required_if_accepted:*.terms'],
+            'required_unless'                    => ['required_unless:type,a', 'required_unless:*.type,a'],
+            'already prefixed'                   => ['required_with:*.name,email', 'required_with:*.name,*.email'],
+            'after a rule with a parameter'      => ['max:3|required_without:name', 'max:3|required_without:*.name'],
+            'required_if after such a rule'      => ['in:a,b|required_if:type,a', 'in:a,b|required_if:*.type,a'],
+            'before a rule with parameters'      => ['required_if:type,a|in:a,b', 'required_if:*.type,a|in:a,b'],
+            'two rules'                          => ['required_with:a|required_without:b', 'required_with:*.a|required_without:*.b'],
+            'array of rules'                     => [['max:3', 'required_with:name'], ['max:3', 'required_with:*.name']],
+            'array with a pipe in a rule'        => [['regex:/a|required_with:b/'], ['regex:/a|required_with:b/']],
+            'required_array_keys has no columns' => ['required_array_keys:a,b', 'required_array_keys:a,b'],
+        ];
     }
 
     /**

@@ -109,6 +109,8 @@ final class RowValidatorTest extends TestCase
         yield 'array of rules' => [['max:3', 'required_with:name'], ['max:3', 'required_with:*.name']];
         yield 'array with a pipe in a rule' => [['regex:/a|required_with:b/'], ['regex:/a|required_with:b/']];
         yield 'required_array_keys has no columns' => ['required_array_keys:a,b', 'required_array_keys:a,b'];
+        yield 'spaces around the pipe' => ['nullable | required_without:name', 'nullable |required_without:*.name'];
+        yield 'required_if with spaces around the pipe' => ['nullable | required_if:type,a', 'nullable |required_if:*.type,a'];
     }
 
     /**

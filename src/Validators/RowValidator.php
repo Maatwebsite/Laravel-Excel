@@ -132,7 +132,7 @@ class RowValidator
     {
         if (is_array($rules)) {
             foreach ($rules as $rule) {
-                $formatted[] = is_string($rule) && !is_callable($rule)
+                $formatted[] = is_string($rule)
                     ? $this->prefixColumns($rule)
                     : $this->formatRule($rule);
             }
@@ -153,6 +153,8 @@ class RowValidator
     private function prefixColumns(string $rule): string
     {
         [$name, $parameters] = explode(':', $rule, 2) + [1 => ''];
+        // Laravel trims the rule name, e.g. in 'nullable | required_with:name'
+        $name = trim($name);
 
         $prefix = fn (string $column): string => Str::startsWith($column, '*.') ? $column : '*.' . $column;
 

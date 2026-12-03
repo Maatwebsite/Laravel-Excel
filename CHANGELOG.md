@@ -31,6 +31,10 @@ See [UPGRADE-4.x.md](UPGRADE-4.x.md) for the full upgrade guide.
 - Scout `Builder` support in `FromQuery`, use `FromScout` instead (#4390)
 - `ext-json` requirement (#4383)
 
+### Fixed
+
+- Row validation now points the columns of `required_with`, `required_if_accepted`, `required_if_declined` and `required_unless` to the row being validated, like `required_if` and `required_without` (#4457). These rules were ignored before, so imports that use them may now report validation errors.
+
 ## [3.1.47] - 2023-02-16
 
 - Support Laravel 10

@@ -6,6 +6,7 @@ namespace Maatwebsite\Excel\Tests\Concerns;
 
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Maatwebsite\Excel\Columns\Column;
 use Maatwebsite\Excel\Columns\Date;
@@ -150,7 +151,7 @@ final class WithColumnsExportTest extends TestCase
 
         // A symlink inside the root pointing outside it passes Flysystem, only the realpath check catches it.
         $link = $root . '/evil-link.jpg';
-        @unlink($link);
+        File::delete($link);
         symlink($outside[0] . '/secret.jpg', $link);
 
         try {
@@ -186,10 +187,10 @@ final class WithColumnsExportTest extends TestCase
             $this->assertCount(1, $drawings);
             $this->assertSame('A6', $drawings[0]->getCoordinates());
         } finally {
-            @unlink($link);
+            File::delete($link);
 
             foreach ($outside as $dir) {
-                @unlink($dir . '/secret.jpg');
+                File::delete($dir . '/secret.jpg');
                 @rmdir($dir);
             }
         }

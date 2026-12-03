@@ -81,8 +81,8 @@ final class RowValidatorTest extends TestCase
     }
 
     /**
-     * @param  string|array<int, string>  $rule
-     * @param  string|array<int, string>  $expected
+     * @param  string|array<int, mixed>  $rule
+     * @param  string|array<int, mixed>  $expected
      */
     #[DataProvider('columnRules')]
     public function test_format_rule_prefixes_columns(string|array $rule, string|array $expected): void
@@ -91,7 +91,7 @@ final class RowValidatorTest extends TestCase
     }
 
     /**
-     * @return Iterator<string, array{array<int, string>|string, array<int, string>|string}>
+     * @return Iterator<string, array{array<int, mixed>|string, array<int, mixed>|string}>
      */
     public static function columnRules(): Iterator
     {
@@ -111,6 +111,7 @@ final class RowValidatorTest extends TestCase
         yield 'required_array_keys has no columns' => ['required_array_keys:a,b', 'required_array_keys:a,b'];
         yield 'spaces around the pipe' => ['nullable | required_without:name', 'nullable |required_without:*.name'];
         yield 'required_if with spaces around the pipe' => ['nullable | required_if:type,a', 'nullable |required_if:*.type,a'];
+        yield 'rule in array form' => [['nullable', ['required_if', 'type', 'a']], ['nullable', ['required_if', 'type', 'a']]];
     }
 
     /**

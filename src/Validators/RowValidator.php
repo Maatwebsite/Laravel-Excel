@@ -152,6 +152,11 @@ class RowValidator
      */
     private function prefixColumns(string $rule): string
     {
+        // A rule without parameters, e.g. the name in ['required_if', 'type', 'a']
+        if (!str_contains($rule, ':')) {
+            return $rule;
+        }
+
         [$name, $parameters] = explode(':', $rule, 2) + [1 => ''];
         // Laravel trims the rule name, e.g. in 'nullable | required_with:name'
         $name = trim($name);

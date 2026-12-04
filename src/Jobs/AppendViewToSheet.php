@@ -9,9 +9,11 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Maatwebsite\Excel\Concerns\Export;
 use Maatwebsite\Excel\Concerns\FromView;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Files\TemporaryFile;
 use Maatwebsite\Excel\Jobs\Middleware\LocalizeJob;
 use Maatwebsite\Excel\Writer;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Exception;
 
 class AppendViewToSheet implements ShouldQueue
@@ -49,13 +51,26 @@ class AppendViewToSheet implements ShouldQueue
         }
 
         (new LocalizeJob($this->sheetExport))->handle($this, function () use ($writer): void {
-            $writer = $writer->reopen($this->temporaryFile, $this->writerType);
+            $previousValueBinder = Cell::getValueBinder();
+            $writer->setDefaultValueBinder();
 
-            $sheet = $writer->getSheetByIndex($this->sheetIndex);
+            try {
+                $writer = $writer->reopen($this->temporaryFile, $this->writerType);
 
-            $sheet->fromView($this->sheetExport, $this->sheetIndex);
+                if ($this->sheetExport instanceof WithCustomValueBinder) {
+                    Cell::setValueBinder($this->sheetExport);
+                } elseif ($this->export instanceof WithCustomValueBinder) {
+                    Cell::setValueBinder($this->export);
+                }
 
-            $writer->write($this->export ?? $this->sheetExport, $this->temporaryFile, $this->writerType);
+                $sheet = $writer->getSheetByIndex($this->sheetIndex);
+
+                $sheet->fromView($this->sheetExport, $this->sheetIndex);
+
+                $writer->write($this->export ?? $this->sheetExport, $this->temporaryFile, $this->writerType);
+            } finally {
+                Cell::setValueBinder($previousValueBinder);
+            }
         });
     }
 }

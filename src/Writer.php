@@ -18,11 +18,13 @@ use Maatwebsite\Excel\Files\RemoteTemporaryFile;
 use Maatwebsite\Excel\Files\TemporaryFile;
 use Maatwebsite\Excel\Files\TemporaryFileFactory;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\IValueBinder;
 use PhpOffice\PhpSpreadsheet\Exception;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Color;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
+use Throwable;
 
 /** @mixin Spreadsheet */
 class Writer
@@ -33,10 +35,11 @@ class Writer
 
     protected Export $exportable;
 
+    protected ?IValueBinder $previousValueBinder = null;
+
     public function __construct(
         protected TemporaryFileFactory $temporaryFileFactory,
     ) {
-        $this->setDefaultValueBinder();
     }
 
     /**
@@ -46,24 +49,29 @@ class Writer
     {
         $this->open($export);
 
-        $sheetExports = [$export];
-        if ($export instanceof WithMultipleSheets) {
-            $sheetExports = $export->sheets();
+        try {
+            $sheetExports = [$export];
+            if ($export instanceof WithMultipleSheets) {
+                $sheetExports = $export->sheets();
+            }
+
+            foreach (array_values($sheetExports) as $sheetIndex => $sheetExport) {
+                $sheet = $export instanceof WithExportTemplate
+                    ? $this->getSheetForExport($sheetIndex)
+                    : $this->addNewSheet();
+
+                $sheet->export($sheetExport);
+            }
+
+            return $this->write($export, $this->temporaryFileFactory->makeLocal(null, strtolower($writerType)), $writerType);
+        } finally {
+            $this->restoreValueBinder();
         }
-
-        foreach (array_values($sheetExports) as $sheetIndex => $sheetExport) {
-            $sheet = $export instanceof WithExportTemplate
-                ? $this->getSheetForExport($sheetIndex)
-                : $this->addNewSheet();
-
-            $sheet->export($sheetExport);
-        }
-
-        return $this->write($export, $this->temporaryFileFactory->makeLocal(null, strtolower($writerType)), $writerType);
     }
 
     public function open(Export $export): static
     {
+        $this->restoreValueBinder();
         $this->exportable = $export;
 
         if ($export instanceof WithEvents) {
@@ -72,46 +80,55 @@ class Writer
 
         $this->exportable = $export;
 
-        if ($export instanceof WithExportTemplate) {
-            $this->spreadsheet = IOFactory::load($export->exportTemplate());
-        } else {
-            $this->spreadsheet = new Spreadsheet;
-            $this->spreadsheet->disconnectWorksheets();
-        }
+        $this->previousValueBinder = Cell::getValueBinder();
+        $this->setDefaultValueBinder();
 
-        if ($export instanceof WithCustomValueBinder) {
-            Cell::setValueBinder($export);
-        }
-
-        $this->handleDocumentProperties($export);
-
-        if ($export instanceof WithBackgroundColor) {
-            $defaultStyle    = $this->spreadsheet->getDefaultStyle();
-            $backgroundColor = $export->backgroundColor();
-
-            if (is_string($backgroundColor)) {
-                $defaultStyle->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB($backgroundColor);
+        try {
+            if ($export instanceof WithExportTemplate) {
+                $this->spreadsheet = IOFactory::load($export->exportTemplate());
+            } else {
+                $this->spreadsheet = new Spreadsheet;
+                $this->spreadsheet->disconnectWorksheets();
             }
 
-            if (is_array($backgroundColor)) {
-                $defaultStyle->applyFromArray(['fill' => $backgroundColor]);
+            if ($export instanceof WithCustomValueBinder) {
+                Cell::setValueBinder($export);
             }
 
-            if ($backgroundColor instanceof Color) {
-                $defaultStyle->getFill()->setFillType(Fill::FILL_SOLID)->setStartColor($backgroundColor);
+            $this->handleDocumentProperties($export);
+
+            if ($export instanceof WithBackgroundColor) {
+                $defaultStyle    = $this->spreadsheet->getDefaultStyle();
+                $backgroundColor = $export->backgroundColor();
+
+                if (is_string($backgroundColor)) {
+                    $defaultStyle->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB($backgroundColor);
+                }
+
+                if (is_array($backgroundColor)) {
+                    $defaultStyle->applyFromArray(['fill' => $backgroundColor]);
+                }
+
+                if ($backgroundColor instanceof Color) {
+                    $defaultStyle->getFill()->setFillType(Fill::FILL_SOLID)->setStartColor($backgroundColor);
+                }
             }
+
+            if ($export instanceof WithDefaultStyles) {
+                $defaultStyle = $this->spreadsheet->getDefaultStyle();
+                $styles       = $export->defaultStyles($defaultStyle);
+
+                if (is_array($styles)) {
+                    $defaultStyle->applyFromArray($styles);
+                }
+            }
+
+            $this->raise(new BeforeExport($this, $this->exportable));
+        } catch (Throwable $e) {
+            $this->restoreValueBinder();
+
+            throw $e;
         }
-
-        if ($export instanceof WithDefaultStyles) {
-            $defaultStyle = $this->spreadsheet->getDefaultStyle();
-            $styles       = $export->defaultStyles($defaultStyle);
-
-            if (is_array($styles)) {
-                $defaultStyle->applyFromArray($styles);
-            }
-        }
-
-        $this->raise(new BeforeExport($this, $this->exportable));
 
         return $this;
     }
@@ -141,39 +158,43 @@ class Writer
      */
     public function write(Export $export, TemporaryFile $temporaryFile, string $writerType): TemporaryFile
     {
-        $this->exportable = $export;
+        try {
+            $this->exportable = $export;
 
-        $this->spreadsheet->setActiveSheetIndex(0);
+            $this->spreadsheet->setActiveSheetIndex(0);
 
-        $this->raise(new BeforeWriting($this, $this->exportable));
+            $this->raise(new BeforeWriting($this, $this->exportable));
 
-        $writer = WriterFactory::make(
-            $writerType,
-            $this->spreadsheet,
-            $export,
-            $temporaryFile->getLocalPath()
-        );
+            $writer = WriterFactory::make(
+                $writerType,
+                $this->spreadsheet,
+                $export,
+                $temporaryFile->getLocalPath()
+            );
 
-        if ($temporaryFile instanceof RemoteTemporaryFile && !$temporaryFile->existsLocally() && !$this->isRunningServerless()) {
-            // just ensure that local copy exists (it creates the directory structure),
-            // no need to copy remote content since it will be overwritten below
-            $temporaryFile->sync(false);
+            if ($temporaryFile instanceof RemoteTemporaryFile && !$temporaryFile->existsLocally() && !$this->isRunningServerless()) {
+                // just ensure that local copy exists (it creates the directory structure),
+                // no need to copy remote content since it will be overwritten below
+                $temporaryFile->sync(false);
+            }
+
+            $writer->save(
+                $temporaryFile->getLocalPath()
+            );
+
+            if ($temporaryFile instanceof RemoteTemporaryFile) {
+                $temporaryFile->updateRemote();
+                $temporaryFile->deleteLocalCopy();
+            }
+
+            $this->clearListeners();
+            $this->spreadsheet->disconnectWorksheets();
+            $this->spreadsheet = null;
+
+            return $temporaryFile;
+        } finally {
+            $this->restoreValueBinder();
         }
-
-        $writer->save(
-            $temporaryFile->getLocalPath()
-        );
-
-        if ($temporaryFile instanceof RemoteTemporaryFile) {
-            $temporaryFile->updateRemote();
-            $temporaryFile->deleteLocalCopy();
-        }
-
-        $this->clearListeners();
-        $this->spreadsheet->disconnectWorksheets();
-        $this->spreadsheet = null;
-
-        return $temporaryFile;
     }
 
     /**
@@ -208,6 +229,14 @@ class Writer
         );
 
         return $this;
+    }
+
+    public function restoreValueBinder(): void
+    {
+        if ($this->previousValueBinder instanceof IValueBinder) {
+            Cell::setValueBinder($this->previousValueBinder);
+            $this->previousValueBinder = null;
+        }
     }
 
     /**

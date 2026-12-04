@@ -9,12 +9,14 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Maatwebsite\Excel\Concerns\Export;
 use Maatwebsite\Excel\Concerns\FromQuery;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterChunk;
 use Maatwebsite\Excel\Files\TemporaryFile;
 use Maatwebsite\Excel\HasEventBus;
 use Maatwebsite\Excel\Jobs\Middleware\LocalizeJob;
 use Maatwebsite\Excel\Writer;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Exception;
 
 class AppendQueryToSheet implements ShouldQueue
@@ -54,23 +56,36 @@ class AppendQueryToSheet implements ShouldQueue
         }
 
         (new LocalizeJob($this->sheetExport))->handle($this, function () use ($writer): void {
-            if ($this->sheetExport instanceof WithEvents) {
-                $this->registerListeners($this->sheetExport->registerEvents());
+            $previousValueBinder = Cell::getValueBinder();
+            $writer->setDefaultValueBinder();
+
+            try {
+                if ($this->sheetExport instanceof WithEvents) {
+                    $this->registerListeners($this->sheetExport->registerEvents());
+                }
+
+                $writer = $writer->reopen($this->temporaryFile, $this->writerType);
+
+                if ($this->sheetExport instanceof WithCustomValueBinder) {
+                    Cell::setValueBinder($this->sheetExport);
+                } elseif ($this->export instanceof WithCustomValueBinder) {
+                    Cell::setValueBinder($this->export);
+                }
+
+                $sheet = $writer->getSheetByIndex($this->sheetIndex);
+
+                $query = $this->sheetExport->query()->forPage($this->page, $this->chunkSize);
+
+                $sheet->appendRows($query->get(), $this->sheetExport);
+
+                $this->raise(new AfterChunk($sheet, $this->sheetExport, ($this->page - 1) * $this->chunkSize));
+
+                $writer->write($this->export ?? $this->sheetExport, $this->temporaryFile, $this->writerType);
+
+                $this->clearListeners();
+            } finally {
+                Cell::setValueBinder($previousValueBinder);
             }
-
-            $writer = $writer->reopen($this->temporaryFile, $this->writerType);
-
-            $sheet = $writer->getSheetByIndex($this->sheetIndex);
-
-            $query = $this->sheetExport->query()->forPage($this->page, $this->chunkSize);
-
-            $sheet->appendRows($query->get(), $this->sheetExport);
-
-            $this->raise(new AfterChunk($sheet, $this->sheetExport, ($this->page - 1) * $this->chunkSize));
-
-            $writer->write($this->export ?? $this->sheetExport, $this->temporaryFile, $this->writerType);
-
-            $this->clearListeners();
         });
     }
 }

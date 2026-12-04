@@ -138,7 +138,14 @@ class Row implements ArrayAccess
 
     public function isEmpty(bool $calculateFormulas = false, ?string $endColumn = null): bool
     {
-        return count(array_filter($this->toArray(null, $calculateFormulas, false, $endColumn))) === 0;
+        foreach ($this->toArray(null, $calculateFormulas, false, $endColumn) as $value) {
+            // 0, '0' and false are cell values too, only null and '' mean the cell is empty.
+            if ($value !== null && $value !== '') {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function getIndex(): int

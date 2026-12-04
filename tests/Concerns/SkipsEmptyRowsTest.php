@@ -83,6 +83,53 @@ final class SkipsEmptyRowsTest extends TestCase
         $this->assertSame(3, $import->rows);
     }
 
+    public function test_does_not_skip_rows_that_only_contain_zeros(): void
+    {
+        $import = new class implements SkipsEmptyRows, ToCollection
+        {
+            use Importable;
+
+            public bool $called = false;
+
+            public function collection(Collection $collection): void
+            {
+                $this->called = true;
+
+                Assert::assertSame([
+                    ['Product', 'Stock'],
+                    ['Apple', 5],
+                    [0, 0],
+                    ['Pear', 3],
+                ], $collection->toArray());
+            }
+        };
+
+        $import->import('import-zero-rows.csv');
+
+        $this->assertTrue($import->called);
+    }
+
+    public function test_does_not_skip_rows_that_only_contain_zeros_when_importing_to_model(): void
+    {
+        $import = new class implements SkipsEmptyRows, ToModel
+        {
+            use Importable;
+
+            public int $rows = 0;
+
+            public function model(array $row): null
+            {
+                $this->rows++;
+
+                return null;
+            }
+        };
+
+        $import->import('import-zero-rows.csv');
+
+        $this->assertSame(4, $import->rows);
+    }
+
     public function test_custom_skips_rows_when_importing_to_collection(): void
     {
         $import = new class implements SkipsEmptyRows, ToCollection

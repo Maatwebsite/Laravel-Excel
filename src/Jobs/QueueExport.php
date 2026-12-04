@@ -49,23 +49,31 @@ class QueueExport implements ShouldQueue
         (new LocalizeJob($this->export))->handle($this, function () use ($writer): void {
             $writer->open($this->export);
 
-            $sheetExports = [$this->export];
-            if ($this->export instanceof WithMultipleSheets) {
-                $sheetExports = $this->export->sheets();
-            }
+            try {
+                $sheetExports = [$this->export];
+                if ($this->export instanceof WithMultipleSheets) {
+                    $sheetExports = $this->export->sheets();
+                }
 
-            if (count($sheetExports) === 0) {
-                throw new NoSheetsFoundException('Your export did not return any sheet export instances, please make sure your sheets() method always at least returns one instance.');
-            }
+                if (count($sheetExports) === 0) {
+                    throw new NoSheetsFoundException('Your export did not return any sheet export instances, please make sure your sheets() method always at least returns one instance.');
+                }
 
-            // Pre-create the worksheets
-            foreach ($sheetExports as $sheetIndex => $sheetExport) {
-                $sheet = $writer->getSheetForExport($sheetIndex);
-                $sheet->open($sheetExport);
-            }
+                // Pre-create the worksheets
+                foreach ($sheetExports as $sheetIndex => $sheetExport) {
+                    $sheet = $writer->getSheetForExport($sheetIndex);
+                    try {
+                        $sheet->open($sheetExport);
+                    } finally {
+                        $sheet->restoreValueBinder();
+                    }
+                }
 
-            // Write to temp file with empty sheets.
-            $writer->write($this->export, $this->temporaryFile, $this->writerType);
+                // Write to temp file with empty sheets.
+                $writer->write($this->export, $this->temporaryFile, $this->writerType);
+            } finally {
+                $writer->restoreValueBinder();
+            }
         });
     }
 

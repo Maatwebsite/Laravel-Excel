@@ -27,6 +27,7 @@ use Maatwebsite\Excel\Files\TemporaryFile;
 use Maatwebsite\Excel\Files\TemporaryFileFactory;
 use Maatwebsite\Excel\Transactions\TransactionHandler;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\IValueBinder;
 use PhpOffice\PhpSpreadsheet\Reader\Exception;
 use PhpOffice\PhpSpreadsheet\Reader\IReader;
 use PhpOffice\PhpSpreadsheet\Reader\IReader2;
@@ -52,12 +53,12 @@ class Reader
 
     protected IReader $reader;
 
+    protected ?IValueBinder $previousValueBinder = null;
+
     public function __construct(
         protected TemporaryFileFactory $temporaryFileFactory,
         TransactionHandler $transaction,
     ) {
-        $this->setDefaultValueBinder();
-
         $this->transaction = $transaction;
     }
 
@@ -87,7 +88,11 @@ class Reader
         $this->reader = $this->getReader($import, $filePath, $readerType, $disk);
 
         if ($import instanceof WithChunkReading) {
-            return app(ChunkReader::class)->read($import, $this, $this->currentFile);
+            try {
+                return app(ChunkReader::class)->read($import, $this, $this->currentFile);
+            } finally {
+                $this->restoreValueBinder();
+            }
         }
 
         try {
@@ -116,9 +121,14 @@ class Reader
 
             $this->afterImport($import);
         } catch (Throwable $e) {
-            $this->raise(new ImportFailed($e));
-            $this->garbageCollect();
+            try {
+                $this->raise(new ImportFailed($e));
+            } finally {
+                $this->garbageCollect();
+            }
             throw $e;
+        } finally {
+            $this->restoreValueBinder();
         }
 
         return $this;
@@ -136,32 +146,36 @@ class Reader
     {
         $this->reader = $this->getReader($import, $filePath, $readerType, $disk);
 
-        $this->loadSpreadsheet($import);
+        try {
+            $this->loadSpreadsheet($import);
 
-        $sheets             = [];
-        $sheetsToDisconnect = [];
-        foreach ($this->sheetImports as $index => $sheetImport) {
-            $calculatesFormulas = $sheetImport instanceof WithCalculatedFormulas;
-            $formatData         = $sheetImport instanceof WithFormatData;
-            if (($sheet = $this->getSheet($import, $sheetImport, $index)) instanceof Sheet) {
-                $sheets[$index] = $sheet->toArray($sheetImport, $sheet->getStartRow($sheetImport), null, $calculatesFormulas, $formatData);
+            $sheets             = [];
+            $sheetsToDisconnect = [];
+            foreach ($this->sheetImports as $index => $sheetImport) {
+                $calculatesFormulas = $sheetImport instanceof WithCalculatedFormulas;
+                $formatData         = $sheetImport instanceof WithFormatData;
+                if (($sheet = $this->getSheet($import, $sheetImport, $index)) instanceof Sheet) {
+                    $sheets[$index] = $sheet->toArray($sheetImport, $sheet->getStartRow($sheetImport), null, $calculatesFormulas, $formatData);
 
-                // when using WithCalculatedFormulas we need to keep the sheet until all sheets are imported
-                if (!($sheetImport instanceof HasReferencesToOtherSheets)) {
-                    $sheet->disconnect();
-                } else {
-                    $sheetsToDisconnect[] = $sheet;
+                    // when using WithCalculatedFormulas we need to keep the sheet until all sheets are imported
+                    if (!($sheetImport instanceof HasReferencesToOtherSheets)) {
+                        $sheet->disconnect();
+                    } else {
+                        $sheetsToDisconnect[] = $sheet;
+                    }
                 }
             }
+
+            foreach ($sheetsToDisconnect as $sheet) {
+                $sheet->disconnect();
+            }
+
+            $this->afterImport($import);
+
+            return $sheets;
+        } finally {
+            $this->restoreValueBinder();
         }
-
-        foreach ($sheetsToDisconnect as $sheet) {
-            $sheet->disconnect();
-        }
-
-        $this->afterImport($import);
-
-        return $sheets;
     }
 
     /**
@@ -175,32 +189,37 @@ class Reader
     public function toCollection(?Import $import, string|UploadedFile $filePath, ?string $readerType = null, ?string $disk = null): Collection
     {
         $this->reader = $this->getReader($import, $filePath, $readerType, $disk);
-        $this->loadSpreadsheet($import);
 
-        $sheets             = new Collection;
-        $sheetsToDisconnect = [];
-        foreach ($this->sheetImports as $index => $sheetImport) {
-            $calculatesFormulas = $sheetImport instanceof WithCalculatedFormulas;
-            $formatData         = $sheetImport instanceof WithFormatData;
-            if (($sheet = $this->getSheet($import, $sheetImport, $index)) instanceof Sheet) {
-                $sheets->put($index, $sheet->toCollection($sheetImport, $sheet->getStartRow($sheetImport), null, $calculatesFormulas, $formatData));
+        try {
+            $this->loadSpreadsheet($import);
 
-                // when using WithCalculatedFormulas we need to keep the sheet until all sheets are imported
-                if (!($sheetImport instanceof HasReferencesToOtherSheets)) {
-                    $sheet->disconnect();
-                } else {
-                    $sheetsToDisconnect[] = $sheet;
+            $sheets             = new Collection;
+            $sheetsToDisconnect = [];
+            foreach ($this->sheetImports as $index => $sheetImport) {
+                $calculatesFormulas = $sheetImport instanceof WithCalculatedFormulas;
+                $formatData         = $sheetImport instanceof WithFormatData;
+                if (($sheet = $this->getSheet($import, $sheetImport, $index)) instanceof Sheet) {
+                    $sheets->put($index, $sheet->toCollection($sheetImport, $sheet->getStartRow($sheetImport), null, $calculatesFormulas, $formatData));
+
+                    // when using WithCalculatedFormulas we need to keep the sheet until all sheets are imported
+                    if (!($sheetImport instanceof HasReferencesToOtherSheets)) {
+                        $sheet->disconnect();
+                    } else {
+                        $sheetsToDisconnect[] = $sheet;
+                    }
                 }
             }
+
+            foreach ($sheetsToDisconnect as $sheet) {
+                $sheet->disconnect();
+            }
+
+            $this->afterImport($import);
+
+            return $sheets;
+        } finally {
+            $this->restoreValueBinder();
         }
-
-        foreach ($sheetsToDisconnect as $sheet) {
-            $sheet->disconnect();
-        }
-
-        $this->afterImport($import);
-
-        return $sheets;
     }
 
     public function getDelegate(): Spreadsheet
@@ -215,6 +234,14 @@ class Reader
         );
 
         return $this;
+    }
+
+    public function restoreValueBinder(): void
+    {
+        if ($this->previousValueBinder instanceof IValueBinder) {
+            Cell::setValueBinder($this->previousValueBinder);
+            $this->previousValueBinder = null;
+        }
     }
 
     public function loadSpreadsheet(?Import $import): void
@@ -376,22 +403,33 @@ class Reader
             $this->registerListeners($import->registerEvents());
         }
 
+        $this->restoreValueBinder();
+        $this->previousValueBinder = Cell::getValueBinder();
+
         if ($import instanceof WithCustomValueBinder) {
             Cell::setValueBinder($import);
+        } else {
+            $this->setDefaultValueBinder();
         }
 
-        $fileExtension     = pathinfo($filePath, PATHINFO_EXTENSION);
-        $temporaryFile     = $shouldQueue ? $this->temporaryFileFactory->make($fileExtension) : $this->temporaryFileFactory->makeLocal(null, $fileExtension);
-        $this->currentFile = $temporaryFile->copyFrom(
-            $filePath,
-            $disk
-        );
+        try {
+            $fileExtension     = pathinfo($filePath, PATHINFO_EXTENSION);
+            $temporaryFile     = $shouldQueue ? $this->temporaryFileFactory->make($fileExtension) : $this->temporaryFileFactory->makeLocal(null, $fileExtension);
+            $this->currentFile = $temporaryFile->copyFrom(
+                $filePath,
+                $disk
+            );
 
-        return ReaderFactory::make(
-            $import,
-            $this->currentFile,
-            $readerType
-        );
+            return ReaderFactory::make(
+                $import,
+                $this->currentFile,
+                $readerType
+            );
+        } catch (Throwable $e) {
+            $this->restoreValueBinder();
+
+            throw $e;
+        }
     }
 
     /**
@@ -400,7 +438,6 @@ class Reader
     private function garbageCollect(): void
     {
         $this->clearListeners();
-        $this->setDefaultValueBinder();
 
         // Force garbage collecting
         $this->sheetImports = [];

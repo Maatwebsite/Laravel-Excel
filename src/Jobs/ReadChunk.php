@@ -13,6 +13,7 @@ use Maatwebsite\Excel\Concerns\WithChunkReading;
 use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Concerns\WithReadFilter;
+use Maatwebsite\Excel\DefaultValueBinder;
 use Maatwebsite\Excel\Events\AfterChunk;
 use Maatwebsite\Excel\Events\ImportFailed;
 use Maatwebsite\Excel\Exceptions\SheetNotFoundException;
@@ -125,54 +126,66 @@ class ReadChunk implements ShouldQueue
             $this->sheetImport->setChunkOffset($this->startRow);
         }
 
+        $previousValueBinder = Cell::getValueBinder();
+
         if ($this->sheetImport instanceof WithCustomValueBinder) {
             Cell::setValueBinder($this->sheetImport);
+        } elseif ($this->import instanceof WithCustomValueBinder) {
+            Cell::setValueBinder($this->import);
+        } else {
+            Cell::setValueBinder(
+                app(config('excel.value_binder.default', DefaultValueBinder::class))
+            );
         }
 
-        $headingRow = HeadingRowExtractor::headingRow($this->sheetImport);
+        try {
+            $headingRow = HeadingRowExtractor::headingRow($this->sheetImport);
 
-        $filter = new ChunkReadFilter(
-            $headingRow,
-            $this->startRow,
-            $this->chunkSize,
-            $this->sheetName,
-            $this->import instanceof WithReadFilter ? $this->import->readFilter() : null
-        );
-
-        // Only per-chunk state is set here. The reader carries the rest of its
-        // configuration from ReaderFactory; re-deriving it from config would lose
-        // any per-import decision once the job runs in another process.
-        $this->reader->setReadFilter($filter);
-
-        $spreadsheet = $this->reader->load(
-            $this->temporaryFile->sync()->getLocalPath()
-        );
-
-        $sheet = Sheet::byName(
-            $spreadsheet,
-            $this->sheetName
-        );
-
-        if ($sheet->getHighestRow() < $this->startRow) {
-            $sheet->disconnect();
-
-            $this->cleanUpTempFile();
-
-            return;
-        }
-
-        $transaction(function () use ($sheet): void {
-            $sheet->import(
-                $this->sheetImport,
-                $this->startRow
+            $filter = new ChunkReadFilter(
+                $headingRow,
+                $this->startRow,
+                $this->chunkSize,
+                $this->sheetName,
+                $this->import instanceof WithReadFilter ? $this->import->readFilter() : null
             );
 
-            $sheet->disconnect();
+            // Only per-chunk state is set here. The reader carries the rest of its
+            // configuration from ReaderFactory; re-deriving it from config would lose
+            // any per-import decision once the job runs in another process.
+            $this->reader->setReadFilter($filter);
 
-            $this->cleanUpTempFile();
+            $spreadsheet = $this->reader->load(
+                $this->temporaryFile->sync()->getLocalPath()
+            );
 
-            $sheet->raise(new AfterChunk($sheet, $this->import, $this->startRow));
-        });
+            $sheet = Sheet::byName(
+                $spreadsheet,
+                $this->sheetName
+            );
+
+            if ($sheet->getHighestRow() < $this->startRow) {
+                $sheet->disconnect();
+
+                $this->cleanUpTempFile();
+
+                return;
+            }
+
+            $transaction(function () use ($sheet): void {
+                $sheet->import(
+                    $this->sheetImport,
+                    $this->startRow
+                );
+
+                $sheet->disconnect();
+
+                $this->cleanUpTempFile();
+
+                $sheet->raise(new AfterChunk($sheet, $this->import, $this->startRow));
+            });
+        } finally {
+            Cell::setValueBinder($previousValueBinder);
+        }
     }
 
     public function failed(Throwable $e): void

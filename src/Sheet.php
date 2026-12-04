@@ -68,6 +68,7 @@ use Maatwebsite\Excel\Validators\RowValidator;
 use Maatwebsite\Excel\Validators\ValidationException;
 use PhpOffice\PhpSpreadsheet\Cell\Cell as SpreadsheetCell;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\IValueBinder;
 use PhpOffice\PhpSpreadsheet\Chart\Chart;
 use PhpOffice\PhpSpreadsheet\Exception;
 use PhpOffice\PhpSpreadsheet\IOFactory;
@@ -90,6 +91,8 @@ class Sheet
     protected ?Export $exportable = null;
 
     protected ?ColumnCollection $columns = null;
+
+    protected ?IValueBinder $previousValueBinder = null;
 
     /**
      * Worksheet row number of each row returned by the last toArray() call.
@@ -148,67 +151,75 @@ class Sheet
      */
     public function open(Export $sheetExport): void
     {
+        $this->restoreValueBinder();
         $this->exportable = $sheetExport;
 
         if ($sheetExport instanceof WithCustomValueBinder) {
+            $this->previousValueBinder = SpreadsheetCell::getValueBinder();
             SpreadsheetCell::setValueBinder($sheetExport);
         }
 
-        if ($sheetExport instanceof WithEvents) {
-            $this->registerListeners($sheetExport->registerEvents());
-        }
-
-        $this->raise(new BeforeSheet($this, $this->exportable));
-
-        if ($sheetExport instanceof WithTitle) {
-            $title = $sheetExport->title();
-
-            $title = str_replace(['*', ':', '/', '\\', '?', '[', ']'], '', $title);
-            if (StringHelper::countCharacters($title) > Worksheet::SHEET_TITLE_MAXIMUM_LENGTH) {
-                $title = StringHelper::substring($title, 0, Worksheet::SHEET_TITLE_MAXIMUM_LENGTH);
+        try {
+            if ($sheetExport instanceof WithEvents) {
+                $this->registerListeners($sheetExport->registerEvents());
             }
 
-            $this->worksheet->setTitle($title);
-        }
+            $this->raise(new BeforeSheet($this, $this->exportable));
 
-        if (($sheetExport instanceof FromQuery
-                || $sheetExport instanceof FromCollection
-                || $sheetExport instanceof FromArray
-                || $sheetExport instanceof FromScout)
-            && $sheetExport instanceof FromView) {
-            throw ConcernConflictException::queryOrCollectionAndView();
-        }
+            if ($sheetExport instanceof WithTitle) {
+                $title = $sheetExport->title();
 
-        if ($sheetExport instanceof WithColumns) {
-            if ($sheetExport instanceof WithHeadings) {
-                throw ConcernConflictException::columnsAndHeadings();
+                $title = str_replace(['*', ':', '/', '\\', '?', '[', ']'], '', $title);
+                if (StringHelper::countCharacters($title) > Worksheet::SHEET_TITLE_MAXIMUM_LENGTH) {
+                    $title = StringHelper::substring($title, 0, Worksheet::SHEET_TITLE_MAXIMUM_LENGTH);
+                }
+
+                $this->worksheet->setTitle($title);
             }
 
-            if ($sheetExport instanceof WithMapping) {
-                throw ConcernConflictException::columnsAndMapping();
-            }
-        }
-
-        if ($sheetExport instanceof WithColumns) {
-            $columns = $this->columnsFor($sheetExport);
-
-            if ($columns->contains(fn (Column $column): bool => $column->hasMultiple())) {
-                throw UnsupportedColumnException::multipleOnExport();
+            if (($sheetExport instanceof FromQuery
+                    || $sheetExport instanceof FromCollection
+                    || $sheetExport instanceof FromArray
+                    || $sheetExport instanceof FromScout)
+                && $sheetExport instanceof FromView) {
+                throw ConcernConflictException::queryOrCollectionAndView();
             }
 
-            // Headings go through the columns themselves, so they use the same
-            // addressing as the data and cannot drift out of alignment with it.
-            $columns->writeHeadings($this->worksheet, $this->headingRowFor($sheetExport));
-        } elseif (!$sheetExport instanceof FromView && $sheetExport instanceof WithHeadings) {
-            if ($sheetExport instanceof WithCustomStartCell) {
-                $startCell = $sheetExport->startCell();
+            if ($sheetExport instanceof WithColumns) {
+                if ($sheetExport instanceof WithHeadings) {
+                    throw ConcernConflictException::columnsAndHeadings();
+                }
+
+                if ($sheetExport instanceof WithMapping) {
+                    throw ConcernConflictException::columnsAndMapping();
+                }
             }
 
-            $this->append(
-                ArrayHelper::ensureMultipleRows($sheetExport->headings()),
-                $startCell ?? null,
-                $this->hasStrictNullComparison($sheetExport)
-            );
+            if ($sheetExport instanceof WithColumns) {
+                $columns = $this->columnsFor($sheetExport);
+
+                if ($columns->contains(fn (Column $column): bool => $column->hasMultiple())) {
+                    throw UnsupportedColumnException::multipleOnExport();
+                }
+
+                // Headings go through the columns themselves, so they use the same
+                // addressing as the data and cannot drift out of alignment with it.
+                $columns->writeHeadings($this->worksheet, $this->headingRowFor($sheetExport));
+            } elseif (!$sheetExport instanceof FromView && $sheetExport instanceof WithHeadings) {
+                if ($sheetExport instanceof WithCustomStartCell) {
+                    $startCell = $sheetExport->startCell();
+                }
+
+                $this->append(
+                    ArrayHelper::ensureMultipleRows($sheetExport->headings()),
+                    $startCell ?? null,
+                    $this->hasStrictNullComparison($sheetExport)
+                );
+            }
+        } catch (Throwable $e) {
+            $this->restoreValueBinder();
+
+            throw $e;
         }
     }
 
@@ -220,10 +231,14 @@ class Sheet
     {
         $this->open($sheetExport);
 
-        $handler = app(HandlerRegistry::class)->findSyncHandler($sheetExport);
-        $handler?->handle($this, $sheetExport);
+        try {
+            $handler = app(HandlerRegistry::class)->findSyncHandler($sheetExport);
+            $handler?->handle($this, $sheetExport);
 
-        $this->close($sheetExport);
+            $this->close($sheetExport);
+        } finally {
+            $this->restoreValueBinder();
+        }
     }
 
     /**
@@ -411,85 +426,97 @@ class Sheet
      */
     public function close(Export $sheetExport): void
     {
-        // Runs here rather than at the end of export() so the queued path gets it
-        // too: CloseSheet is the only point where every chunk has been written and
-        // getHighestRow() reflects the whole sheet.
-        if ($sheetExport instanceof WithColumns) {
-            $this->columnsFor($sheetExport)->afterWriting(
-                $this->worksheet,
-                $this->headingRowFor($sheetExport)
-            );
-        }
-
-        if ($sheetExport instanceof WithCharts) {
-            $this->addCharts($sheetExport->charts());
-        }
-
-        if ($sheetExport instanceof WithDrawings) {
-            $this->addDrawings($sheetExport->drawings());
-        }
-
-        $this->exportable = $sheetExport;
-
-        if ($sheetExport instanceof WithColumnFormatting) {
-            foreach ($sheetExport->columnFormats() as $column => $format) {
-                $this->formatColumn($column, $format);
+        try {
+            // Runs here rather than at the end of export() so the queued path gets it
+            // too: CloseSheet is the only point where every chunk has been written and
+            // getHighestRow() reflects the whole sheet.
+            if ($sheetExport instanceof WithColumns) {
+                $this->columnsFor($sheetExport)->afterWriting(
+                    $this->worksheet,
+                    $this->headingRowFor($sheetExport)
+                );
             }
-        }
 
-        if ($sheetExport instanceof ShouldAutoSize) {
-            $this->autoSize();
-        }
-
-        if ($sheetExport instanceof WithFreezePane) {
-            $this->worksheet->freezePane($sheetExport->freezePane());
-        }
-
-        if ($sheetExport instanceof WithTabColor) {
-            $this->worksheet->getTabColor()->setRGB($sheetExport->tabColor());
-        }
-
-        if ($sheetExport instanceof WithSheetProtection) {
-            $protection = $this->worksheet->getProtection();
-            $protection->setSheet(true);
-            $password = $sheetExport->sheetProtection();
-            if ($password !== null) {
-                $protection->setPassword($password);
+            if ($sheetExport instanceof WithCharts) {
+                $this->addCharts($sheetExport->charts());
             }
-        }
 
-        if ($sheetExport instanceof WithPageBreaks) {
-            foreach ($sheetExport->pageBreaks() as $row) {
-                $this->worksheet->setBreak('A' . $row, Worksheet::BREAK_ROW);
+            if ($sheetExport instanceof WithDrawings) {
+                $this->addDrawings($sheetExport->drawings());
             }
-        }
 
-        if ($sheetExport instanceof WithPrintArea) {
-            $this->worksheet->getPageSetup()->setPrintArea($sheetExport->printArea());
-        }
+            $this->exportable = $sheetExport;
 
-        if ($sheetExport instanceof WithColumnWidths) {
-            foreach ($sheetExport->columnWidths() as $column => $width) {
-                $this->worksheet->getColumnDimension($column)->setAutoSize(false)->setWidth($width);
-            }
-        }
-
-        if ($sheetExport instanceof WithStyles) {
-            $styles = $sheetExport->styles($this->worksheet);
-            if (is_array($styles)) {
-                foreach ($styles as $coordinate => $coordinateStyles) {
-                    if (is_numeric($coordinate)) {
-                        $coordinate = 'A' . $coordinate . ':' . $this->worksheet->getHighestColumn($coordinate) . $coordinate;
-                    }
-
-                    $this->worksheet->getStyle($coordinate)->applyFromArray($coordinateStyles);
+            if ($sheetExport instanceof WithColumnFormatting) {
+                foreach ($sheetExport->columnFormats() as $column => $format) {
+                    $this->formatColumn($column, $format);
                 }
             }
+
+            if ($sheetExport instanceof ShouldAutoSize) {
+                $this->autoSize();
+            }
+
+            if ($sheetExport instanceof WithFreezePane) {
+                $this->worksheet->freezePane($sheetExport->freezePane());
+            }
+
+            if ($sheetExport instanceof WithTabColor) {
+                $this->worksheet->getTabColor()->setRGB($sheetExport->tabColor());
+            }
+
+            if ($sheetExport instanceof WithSheetProtection) {
+                $protection = $this->worksheet->getProtection();
+                $protection->setSheet(true);
+                $password = $sheetExport->sheetProtection();
+                if ($password !== null) {
+                    $protection->setPassword($password);
+                }
+            }
+
+            if ($sheetExport instanceof WithPageBreaks) {
+                foreach ($sheetExport->pageBreaks() as $row) {
+                    $this->worksheet->setBreak('A' . $row, Worksheet::BREAK_ROW);
+                }
+            }
+
+            if ($sheetExport instanceof WithPrintArea) {
+                $this->worksheet->getPageSetup()->setPrintArea($sheetExport->printArea());
+            }
+
+            if ($sheetExport instanceof WithColumnWidths) {
+                foreach ($sheetExport->columnWidths() as $column => $width) {
+                    $this->worksheet->getColumnDimension($column)->setAutoSize(false)->setWidth($width);
+                }
+            }
+
+            if ($sheetExport instanceof WithStyles) {
+                $styles = $sheetExport->styles($this->worksheet);
+                if (is_array($styles)) {
+                    foreach ($styles as $coordinate => $coordinateStyles) {
+                        if (is_numeric($coordinate)) {
+                            $coordinate = 'A' . $coordinate . ':' . $this->worksheet->getHighestColumn($coordinate) . $coordinate;
+                        }
+
+                        $this->worksheet->getStyle($coordinate)->applyFromArray($coordinateStyles);
+                    }
+                }
+            }
+
+            $this->raise(new AfterSheet($this, $this->exportable));
+
+            $this->clearListeners();
+        } finally {
+            $this->restoreValueBinder();
         }
+    }
 
-        $this->raise(new AfterSheet($this, $this->exportable));
-
-        $this->clearListeners();
+    public function restoreValueBinder(): void
+    {
+        if ($this->previousValueBinder instanceof IValueBinder) {
+            SpreadsheetCell::setValueBinder($this->previousValueBinder);
+            $this->previousValueBinder = null;
+        }
     }
 
     /**
@@ -669,37 +696,47 @@ class Sheet
         // hasConcern() would otherwise report false for the whole queued path.
         $this->exportable ??= $sheetExport;
 
-        if (method_exists($sheetExport, 'prepareRows')) {
-            $rows = $sheetExport->prepareRows($rows);
-        }
+        $previousValueBinder = $sheetExport instanceof WithCustomValueBinder
+            ? SpreadsheetCell::getValueBinder()
+            : null;
 
-        if ($sheetExport instanceof WithColumns) {
-            $this->appendRowsWithColumns($rows, $this->columnsFor($sheetExport), $sheetExport);
-
-            return;
-        }
-
-        $rows = $rows instanceof LazyCollection ? $rows : new Collection($rows);
-
-        $rows->flatMap(function ($row) use ($sheetExport): array {
-            if ($sheetExport instanceof WithMapping) {
-                $row = $sheetExport->map($row);
+        try {
+            if (method_exists($sheetExport, 'prepareRows')) {
+                $rows = $sheetExport->prepareRows($rows);
             }
 
-            if ($sheetExport instanceof WithCustomValueBinder) {
-                SpreadsheetCell::setValueBinder($sheetExport);
+            if ($sheetExport instanceof WithColumns) {
+                $this->appendRowsWithColumns($rows, $this->columnsFor($sheetExport), $sheetExport);
+
+                return;
             }
 
-            return ArrayHelper::ensureMultipleRows(
-                static::mapArraybleRow($row)
-            );
-        })->chunk(1000)->each(function ($rows) use ($sheetExport): void {
-            $this->append(
-                $rows->toArray(),
-                $sheetExport instanceof WithCustomStartCell ? $sheetExport->startCell() : null,
-                $this->hasStrictNullComparison($sheetExport)
-            );
-        });
+            $rows = $rows instanceof LazyCollection ? $rows : new Collection($rows);
+
+            $rows->flatMap(function ($row) use ($sheetExport): array {
+                if ($sheetExport instanceof WithMapping) {
+                    $row = $sheetExport->map($row);
+                }
+
+                if ($sheetExport instanceof WithCustomValueBinder) {
+                    SpreadsheetCell::setValueBinder($sheetExport);
+                }
+
+                return ArrayHelper::ensureMultipleRows(
+                    static::mapArraybleRow($row)
+                );
+            })->chunk(1000)->each(function ($rows) use ($sheetExport): void {
+                $this->append(
+                    $rows->toArray(),
+                    $sheetExport instanceof WithCustomStartCell ? $sheetExport->startCell() : null,
+                    $this->hasStrictNullComparison($sheetExport)
+                );
+            });
+        } finally {
+            if ($previousValueBinder instanceof IValueBinder) {
+                SpreadsheetCell::setValueBinder($previousValueBinder);
+            }
+        }
     }
 
     /**

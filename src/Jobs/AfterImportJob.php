@@ -9,10 +9,12 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\Import;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\ImportFailed;
 use Maatwebsite\Excel\HasEventBus;
 use Maatwebsite\Excel\Reader;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use Throwable;
 
 class AfterImportJob implements ShouldQueue
@@ -62,12 +64,24 @@ class AfterImportJob implements ShouldQueue
             }
         }
 
-        if ($this->import instanceof ShouldQueue && $this->import instanceof WithEvents) {
-            $this->reader->clearListeners();
-            $this->reader->registerListeners($this->import->registerEvents());
+        $previousValueBinder = Cell::getValueBinder();
+
+        if ($this->import instanceof WithCustomValueBinder) {
+            Cell::setValueBinder($this->import);
+        } else {
+            $this->reader->setDefaultValueBinder();
         }
 
-        $this->reader->afterImport($this->import);
+        try {
+            if ($this->import instanceof ShouldQueue && $this->import instanceof WithEvents) {
+                $this->reader->clearListeners();
+                $this->reader->registerListeners($this->import->registerEvents());
+            }
+
+            $this->reader->afterImport($this->import);
+        } finally {
+            Cell::setValueBinder($previousValueBinder);
+        }
     }
 
     public function failed(Throwable $e): void

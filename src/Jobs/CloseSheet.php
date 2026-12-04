@@ -8,9 +8,11 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Maatwebsite\Excel\Concerns\Export;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Files\TemporaryFile;
 use Maatwebsite\Excel\Writer;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Exception;
 
 class CloseSheet implements ShouldQueue
@@ -37,23 +39,36 @@ class CloseSheet implements ShouldQueue
             return;
         }
 
-        $writer = $writer->reopen(
-            $this->temporaryFile,
-            $this->writerType
-        );
+        $previousValueBinder = Cell::getValueBinder();
+        $writer->setDefaultValueBinder();
 
-        $sheet = $writer->getSheetByIndex($this->sheetIndex);
+        try {
+            $writer = $writer->reopen(
+                $this->temporaryFile,
+                $this->writerType
+            );
 
-        if ($this->sheetExport instanceof WithEvents) {
-            $sheet->registerListeners($this->sheetExport->registerEvents());
+            if ($this->sheetExport instanceof WithCustomValueBinder) {
+                Cell::setValueBinder($this->sheetExport);
+            } elseif ($this->export instanceof WithCustomValueBinder) {
+                Cell::setValueBinder($this->export);
+            }
+
+            $sheet = $writer->getSheetByIndex($this->sheetIndex);
+
+            if ($this->sheetExport instanceof WithEvents) {
+                $sheet->registerListeners($this->sheetExport->registerEvents());
+            }
+
+            $sheet->close($this->sheetExport);
+
+            $writer->write(
+                $this->export ?? $this->sheetExport,
+                $this->temporaryFile,
+                $this->writerType
+            );
+        } finally {
+            Cell::setValueBinder($previousValueBinder);
         }
-
-        $sheet->close($this->sheetExport);
-
-        $writer->write(
-            $this->export ?? $this->sheetExport,
-            $this->temporaryFile,
-            $this->writerType
-        );
     }
 }
